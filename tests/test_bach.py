@@ -7,6 +7,8 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from ellmos_scheduler.bach import (
     BachSchedulerAdapter,
     import_legacy_jobs,
@@ -414,6 +416,25 @@ def test_imported_bach_script_runs_end_to_end_through_adapter(tmp_path):
     ]
     run = adapter.store.recent_runs()[0]
     assert run["output"].splitlines() == ["7", "ellmos-scheduler"]
+
+
+def test_adapter_tick_claims_only_explicit_jobs(tmp_path):
+    adapter = BachSchedulerAdapter(tmp_path / "state.db", worker_id="selected-run")
+    now = datetime(2026, 7, 28, 12, 0, tzinfo=UTC)
+    for job_id in ("selected", "maintenance"):
+        adapter.store.add_job(
+            job_id, {"kind": "once", "at": now.isoformat()}, "noop", {}, now=now
+        )
+
+    with pytest.raises(ValueError, match="job_ids"):
+        adapter.tick(now=now, job_ids=[])
+    assert adapter.store.recent_runs() == []
+
+    result = adapter.tick(now=now, job_ids=["selected"])
+    assert [(run["job_id"], run["status"]) for run in result] == [("selected", "succeeded")]
+    assert adapter.tick(now=now, job_ids=["selected"]) == []
+    result = adapter.tick(now=now)
+    assert [(run["job_id"], run["status"]) for run in result] == [("maintenance", "succeeded")]
 
 
 def test_bach_job_status_prioritizes_latest_run_error(tmp_path):

@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from .executors import DEFAULT_REGISTRY, ExecutorRegistry
@@ -515,8 +515,14 @@ class BachSchedulerAdapter:
         migrated = f"bach:{value}"
         return migrated if migrated in scheduler_ids else value
 
-    def tick(self, *, now: datetime | None = None, limit: int = 20) -> list[dict]:
-        return self.service.tick(now=now, limit=limit)
+    def tick(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 20,
+        job_ids: Sequence[str] | None = None,
+    ) -> list[dict]:
+        return self.service.tick(now=now, limit=limit, job_ids=job_ids)
 
     def import_legacy(
         self,
