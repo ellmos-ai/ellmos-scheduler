@@ -705,11 +705,24 @@ class SchedulerStore:
         output: str = "",
         error: str = "",
         now: datetime | None = None,
+        elapsed: timedelta | None = None,
     ) -> None:
+        """Finish a running attempt using an explicit time or measured executor duration."""
         if status not in {"succeeded", "failed", "timed_out"}:
             raise ValueError(status)
-        stamp = iso(now or datetime.now(UTC))
+        if elapsed is not None and (now is not None or elapsed < timedelta(0)):
+            raise ValueError("elapsed must be nonnegative and cannot be combined with now")
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if elapsed is not None:
+                row = conn.execute(
+                    "SELECT started_at FROM runs WHERE run_id = ? AND status = 'running'",
+                    (run_id,),
+                ).fetchone()
+                if row is None or row["started_at"] is None:
+                    raise _run_conflict(conn, run_id, f"run cannot finish: {run_id}")
+                now = parse_iso(row["started_at"]) + elapsed
+            stamp = iso(now or datetime.now(UTC))
             result = conn.execute(
                 """
                 UPDATE runs SET status = ?, finished_at = ?, exit_code = ?,
