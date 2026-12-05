@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from ellmos_scheduler import service as service_module
 from ellmos_scheduler.bach import (
     BachSchedulerAdapter,
     import_legacy_jobs,
@@ -18,6 +19,7 @@ from ellmos_scheduler.bach import (
     read_legacy_jobs,
 )
 from ellmos_scheduler.cli import main
+from ellmos_scheduler.executors import ExecutionResult, ExecutorRegistry
 from ellmos_scheduler.store import SchedulerStore
 
 
@@ -437,24 +439,31 @@ def test_adapter_tick_claims_only_explicit_jobs(tmp_path):
     assert [(run["job_id"], run["status"]) for run in result] == [("maintenance", "succeeded")]
 
 
-def test_bach_job_status_prioritizes_latest_run_error(tmp_path):
-    adapter = BachSchedulerAdapter(tmp_path / "state.db", worker_id="bach-error")
+def test_bach_job_status_prioritizes_latest_run_error(tmp_path, monkeypatch):
+    ticks = [0]
+    monkeypatch.setattr(service_module, "monotonic_ns", lambda: ticks[0], raising=False)
+    registry = ExecutorRegistry(include_standard=False)
+
+    def fail(_payload, _timeout):
+        ticks[0] += 4_000_000_000
+        return ExecutionResult("failed", exit_code=1)
+
+    registry.register("fixture", fail)
+    adapter = BachSchedulerAdapter(tmp_path / "state.db", worker_id="bach-error", registry=registry)
     base = datetime(2026, 7, 28, 12, 0, tzinfo=UTC)
     adapter.store.add_job(
-        "failing",
-        {"kind": "interval", "seconds": 60},
-        "noop",
-        {"fail": True},
-        now=base,
+        "failing", {"kind": "interval", "seconds": 60}, "fixture", {}, now=base,
     )
 
-    result = adapter.tick(now=datetime(2026, 7, 28, 12, 1, tzinfo=UTC))
-    jobs = adapter.jobs(now=datetime(2026, 7, 28, 12, 1, tzinfo=UTC))
+    due = base + timedelta(minutes=1)
+    (result,) = adapter.tick(now=due)
+    (job,) = BachSchedulerAdapter(adapter.store.path).jobs(now=due)
 
-    assert result[0]["status"] == "failed"
-    assert jobs[0]["status"] == "error"
-    assert jobs[0]["last_result"] == "failed"
-    assert jobs[0]["last_run"] == "2026-07-28T12:01:00Z"
+    assert result["status"] == "failed"
+    assert job["status"] == "error"
+    assert job["last_result"] == "failed"
+    assert job["last_run"] == "2026-07-28T12:01:04Z"
+    assert job["last_success"] is None
 
 
 def test_import_bach_cli_dry_run_does_not_create_target(tmp_path, capsys):
